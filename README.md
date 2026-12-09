@@ -61,7 +61,7 @@ If you use this code, please cite the manuscript (Computational Biology and Chem
 
 ## Contact
 
-Corresponding author: Jianchun Yu (yujianchun2025@163.com)
+Corresponding author: Shitao Wu (gdwushitao163@163.com)
 
 ## License
 
