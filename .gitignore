@@ -1,0 +1,21 @@
+# Large data & outputs — do not commit
+*.rds
+*.RDS
+*.Rdata
+*.RData
+*.rda
+*.h5
+*.h5ad
+*.loom
+*.bam
+*.fastq
+*.fastq.gz
+data/raw/
+results/figures/*.pdf
+results/figures/*.png
+# OS / editor
+.DS_Store
+Thumbs.db
+.Rhistory
+.Rproj.user/
+__pycache__/
