@@ -1,0 +1,1861 @@
+rm(list=ls())
+library(dplyr)
+library(Seurat)
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(ggplot2)
+library(cowplot)
+library(clustree)
+library(ggplot2)
+library(ggridges)
+library(RColorBrewer)
+library(knitr)
+library(randomcoloR)
+
+my_palette <-c("#843C39", "#8C6D31", "#FF69B4", "#3182BD", "#CDB5CD",
+               "#BD9E39", "#E7BA52", "#31A354", "#E41A1C", "#8B8B00",
+               "#9ECAE1", "#AD494A", "#A1D99B", "#C7E9C0", "#99600F",
+               "#C3BC3F", "#D6616B", "#3A5FCD", "#1B9E77", "#FDAE6B", 
+               "#66A61E", "#F1788D", "#B9D3EE", "#E7969C",'#CDAD00',
+               '#CD2626','#CD6090','#CD2990','#B452CD','#FFDEAD','#FF7F00')#https://r-charts.com/colors/
+#看单样本情况
+f = "GSM4116580_ICC_18_Tumor_UMI.csv.gz"
+a = read.csv(paste0("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/GSE138709_RAW/",f),
+             header = T,row.names = 1)
+if(!file.exists("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/GSE138709_RAW/f.Rdata")){
+  #untar("GSE138709_RAW.tar",exdir = "GSE138709_RAW")
+  fs = dir("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/GSE138709_RAW/")
+  #为了省点内存只做2个样本，去掉[c(2,7)]即做全部样本
+  f = lapply(paste0("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/GSE138709_RAW/",fs),
+             read.csv,
+             row.names = 1) #row.names=1写在lapply的括号里，但是它是read.csv的参数
+  fs = stringr::str_split_i(fs,"_",1)
+  names(f) = fs
+  save(f,file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/GSE138709_RAW/f.Rdata")
+}
+load("f.Rdata")
+library(Seurat)
+scelist = list()
+for(i in 1:length(f)){
+  scelist[[i]] <- CreateSeuratObject(counts = f[[i]], 
+                                     project = names(f)[[i]],
+                                     min.cells = 5,
+                                     min.features = 300 )
+  print(dim(scelist[[i]]))
+}
+sce.all = merge(scelist[[1]],scelist[-1])
+sce.all = JoinLayers(sce.all)
+
+head(sce.all@meta.data)
+table(sce.all$orig.ident)
+
+###质控指标
+sce.all[["percent.mt"]] <- PercentageFeatureSet(sce.all, pattern = "^MT-")
+sce.all[["percent.rp"]] <- PercentageFeatureSet(sce.all, pattern = "^RP[SL]")
+sce.all[["percent.hb"]] <- PercentageFeatureSet(sce.all, pattern = "^HB[^(P)]")
+
+head(sce.all@meta.data, 3)
+sce.all <- subset(sce.all, subset = percent.mt < 20 & nFeature_RNA <= 6000)
+VlnPlot(sce.all, 
+        features = c("nFeature_RNA",
+                     "nCount_RNA", 
+                     "percent.mt",
+                     "percent.rp",
+                     "percent.hb"),
+        ncol = 3,pt.size = 0.5, group.by = "orig.ident")
+
+
+###降维聚类
+ff = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/GSE138709_RAW/obj.Rdata"
+library(harmony)
+if(!file.exists(ff)){
+  sce.all = sce.all %>% 
+    NormalizeData() %>%  
+    FindVariableFeatures() %>%  
+    ScaleData(features = rownames(.)) %>%  
+    RunPCA(pc.genes = VariableFeatures(.))  %>%
+    RunHarmony("orig.ident") %>%
+    FindNeighbors(dims = 1:20, reduction = "harmony") %>% 
+    FindClusters(resolution = 2) %>% 
+    RunUMAP(dims = 1:20,reduction = "harmony") %>% 
+    RunTSNE(dims = 1:20,reduction = "harmony")
+  save(sce.all,file = ff)
+}
+#load(ff)
+ElbowPlot(sce.all)
+UMAPPlot(sce.all,label = T)
+TSNEPlot(sce.all,label = T)
+
+
+
+
+markers = read.delim("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/articlemarker.txt",header = F)
+library(tidyr)
+### 第一步：拆分细胞类型和基因列表
+markers <- markers %>%
+  separate(col = V1, 
+           into = c("cell_type", "genes"),
+           sep = ";", 
+           extra = "merge")
+### 第二步：拆分基因列为多行
+markers <- markers %>%
+  separate_rows(genes, sep = ",") %>%
+  mutate(genes = trimws(genes))  # 清理空格
+#markers$V1 =  trimws(markers$V1)
+#markers = split(markers$V2,markers$V1)
+
+DotPlot(sce.all,features = markers$genes,cols = "RdYlBu")+
+  RotatedAxis()
+ggplot2::ggsave("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释dotplot.pdf",height = 10,width = 25)
+
+
+
+
+
+
+
+
+
+#writeLines(paste0(as.character(0:20),","))
+names(markers)
+
+celltype = read_xlsx("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/celltype-2.xlsx",col_names = F) #自己照着DotPlot图填的
+celltype
+
+colnames(celltype)<-c('V1','V2')
+new.cluster.ids <- celltype$V2
+names(new.cluster.ids) <- levels(sce.all)
+seu.obj <- RenameIdents(sce.all, new.cluster.ids)
+#saveRDS(seu.obj,file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/注释.RDS")
+
+p1 <- DimPlot(seu.obj, 
+              reduction = "umap", 
+              label = TRUE, 
+              pt.size = 0.5) + NoLegend()
+p1
+table(seu.obj@active.ident)
+#Idents(seu.obj)<-'RNA_snn_res.2'
+DimPlot(seu.obj, 
+        reduction = "tsne", 
+        label = TRUE, 
+        pt.size = 0.5)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/TSNE01.pdf',height = 8,width = 8)
+#绘制注释气泡图
+#
+p <- DotPlot(object = seu.obj, features = markers$genes,cluster.idents=TRUE)+
+  theme(
+    axis.text.x = element_text(size = 6, angle = 45, hjust = 1),  # 基因名的字体大小
+    axis.title.x = element_text(size = 5),  # 调整 x 轴标题的字体大小
+    axis.text.y = element_text(size = 8),  # y 轴细胞 cluster 的字体大小
+    strip.text = element_text(size = 8)  # 调整聚类名称的字体大小
+  ) 
+
+# 显示图形
+p
+##修改顺序
+
+seu.obj$cell_type<-seu.obj@active.ident
+unique(Idents(seu.obj))
+cell_order <- c("B cell","DC","Endothelial cell","Fibroblast", "Hepatocyte", 'Macrophage', "Malignant&Cholangiocyte", "T&NK")
+# 设置 Idents 的顺序
+seu.obj$cell_type <- factor(Idents(seu.obj), levels = cell_order)
+# 绘制 DotPlot
+p <- DotPlot(object = seu.obj, features = markers$genes, group.by = "cell_type") +
+  scale_color_gradient(low = "lightgrey", high = "blue") +
+  theme(
+    axis.text.x = element_text(size = 15, angle = 45, hjust = 1),
+    axis.title.x = element_text(size = 15),
+    axis.text.y = element_text(size = 18),
+    strip.text = element_text(size = 18)
+  )
+# 显示图形
+p
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/dotplot01.pdf',height = 8,width = 12)
+
+
+##绘制UMAP图
+library(ggplot2)
+library(RColorBrewer)
+library(knitr)
+library(randomcoloR)
+my_palette <-c("#843C39", "#8C6D31", "#FF69B4", "#3182BD", "#CDB5CD",
+               "#BD9E39", "#E7BA52", "#31A354", "#E41A1C", "#8B8B00",
+               "#9ECAE1", "#AD494A", "#A1D99B", "#C7E9C0", "#99600F",
+               "#C3BC3F", "#D6616B", "#3A5FCD", "#1B9E77", "#FDAE6B", 
+               "#66A61E", "#F1788D", "#B9D3EE", "#E7969C",'#CDAD00',
+               '#CD2626','#CD6090','#CD2990','#B452CD','#FFDEAD','#FF7F00')
+umap = seu.obj@reductions$umap@cell.embeddings %>%  #坐标信息#提取umap数据的方式
+  as.data.frame() %>% 
+  cbind(cell_type = seu.obj@meta.data[["cell_type"]]) 
+#umap$cell_type=paste0("C",umap$cell_type)
+colnames(umap)[1:2]=c("UMAP_1","UMAP_2")
+umap_data=umap
+metadata_column=seu.obj$cell_type
+#my_palette <- brewer.pal(12, "Set3")  # "Set3" 是一个可以生成多种颜色的调色板
+p <- ggplot(umap_data,aes(x= UMAP_1 , y = UMAP_2 ,color = cell_type)) +  geom_point(size = 0.9 , alpha =1 )  +  scale_fill_manual(values = my_palette) 
+
+p21= p  + theme(panel.grid.major = element_blank(), #主网格线
+                panel.grid.minor = element_blank(), #次网格线
+                panel.border = element_blank(), #边框
+                axis.title = element_blank(),  #轴标题
+                axis.text = element_blank(), # 文本
+                axis.ticks = element_blank(),
+                panel.background = element_rect(fill = 'white'), #背景色
+                plot.background=element_rect(fill="white"))
+p21
+p31 <- p21 +         
+  theme(
+    legend.title = element_blank(), #修改legend.title， element_blank（）为空
+    #legend.position = "none",#删去所有图例
+    #legend.justification = "top",#右上角对齐
+    #legend.position = "bottom",
+    legend.position = c(0.9,0.5),#相对于左边下边的位置，0-1
+    legend.justification = c( "top"),#legend.direction = "horizontal",
+    legend.box.just = "right",#边框右边对齐
+    legend.margin = margin(0, 1, 1, 1),#图例和图例边框之间的空白大小
+    legend.key=element_rect(fill='white'), #
+    legend.text = element_text(size=5), #设置legend标签的大小
+    legend.key.size=unit(0.08,'cm') )   # 设置legend标签之间的大小
+
+p31+guides(color = guide_legend(
+  ncol = 4, override.aes = list(size=2.5),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))# 设置图例摆放方式
+p41 <- p31 + 
+  geom_segment(aes(x = min(umap$UMAP_1) , y = min(umap$UMAP_2) ,
+                   xend = min(umap$UMAP_1) +3, yend = min(umap$UMAP_2) ),
+               colour = "black", size=1,arrow = arrow(length = unit(0.3,"cm")))+ 
+  geom_segment(aes(x = min(umap$UMAP_1)  , y = min(umap$UMAP_2)  ,
+                   xend = min(umap$UMAP_1) , yend = min(umap$UMAP_2) + 3),
+               colour = "black", size=1,arrow = arrow(length = unit(0.3,"cm"))) +
+  annotate("text", x = min(umap$UMAP_1) +1.5, y = min(umap$UMAP_2) -1, label = "UMAP_1",
+           color="black",size = 3, fontface="bold" ) + 
+  annotate("text", x = min(umap$UMAP_1) -1, y = min(umap$UMAP_2) + 1.5, label = "UMAP_2",
+           color="black",size = 3, fontface="bold" ,angle=90) 
+
+
+p51<-p41+guides(color = guide_legend(
+  ncol = 3, override.aes = list(size=5),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))+# 设置图例摆放方式+         
+  theme(
+    legend.title = element_blank(), #修改legend.title， element_blank（）为空
+    #legend.position = "none",#删去所有图例
+    #legend.justification = "top",#右上角对齐
+    #legend.position = "bottom",
+    legend.position = c(0.9,0.18),#相对于左边下边的位置，0-1
+    legend.justification = c( "top"),#legend.direction = "horizontal",
+    legend.box.just = "right",#边框右边对齐
+    legend.margin = margin(0, 1, 1, 1),#图例和图例边框之间的空白大小
+    legend.key=element_rect(fill='white'), #
+    legend.text = element_text(size=18), #设置legend标签的大小
+    legend.key.size=unit(0.09,'cm') )   # 设置legend标签之间的大小
+p61<-p51+guides(color = guide_legend(
+  ncol = 1, override.aes = list(size=8),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))# 设置图例摆放方式
+p61
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/UMAP01.pdf',height = 15,width = 16)
+
+
+
+
+##补充病人样本信息
+seu.obj$Sample<-ifelse(seu.obj$orig.ident%in%c("X18P","X20P","X23P","X25P")
+                             ,"Adjacent","Tumor")
+library(stringr)
+seu.obj$sample_id <- str_remove(seu.obj$orig.ident, "^X")
+
+seu.obj$Sex<-ifelse(seu.obj$sample_id%in%c("18P","18T","20T")
+                       ,"Female","Male")
+
+seu.obj$Grade<-ifelse(seu.obj$sample_id%in%c("18P","23P","18T","23T",'25P')
+                       ,"Poorly differentiated","Moderately differentiated")
+
+seu.obj$Grade2<-ifelse(seu.obj$Grade%in%c("Poorly differentiated")
+                      ,"Grade III","Grage II")
+seu.obj$TNM<-ifelse(seu.obj$sample_id%in%c("18P","18T")
+                       ,"T3N1MX",
+                    ifelse(seu.obj$sample_id%in%c("20T")
+                           ,"T2NXMX",
+                           ifelse(seu.obj$sample_id%in%c("23P","23T")
+                                  ,"T2NXMX",
+                                  ifelse(seu.obj$sample_id%in%c("25P")
+                                         ,"T4N1M0",'T2N0M0'
+                                  )
+                           )
+                    ))
+#组织来源
+p1 <- DimPlot(seu.obj, split.by = 'Sample',
+              reduction = "umap", group.by = 'cell_type',
+              label = TRUE, 
+              pt.size = 0.5) + NoLegend()
+p1 + scale_fill_manual(values = my_palette)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/UMAP-split-sample.pdf',height = 18,width = 20)
+
+#Grade
+#
+p1 <- DimPlot(seu.obj, split.by = 'Grade',
+              reduction = "umap", group.by = 'cell_type',
+              label = TRUE, 
+              pt.size = 0.5) + NoLegend()
+p1 + scale_fill_manual(values = my_palette)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/UMAP-split-Grade.pdf',height = 18,width = 20)
+
+#Grade2
+#
+p1 <- DimPlot(seu.obj, split.by = 'Grade2',
+              reduction = "umap", group.by = 'cell_type',
+              label = TRUE, 
+              pt.size = 0.5) + NoLegend()
+p1 + scale_fill_manual(values = my_palette)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/UMAP-split-Grade2.pdf',height = 18,width = 20)
+
+#TNM
+#
+p1 <- DimPlot(seu.obj, split.by = 'TNM',
+              reduction = "umap", group.by = 'cell_type',
+              label = TRUE, 
+              pt.size = 0.5) + NoLegend()
+p1 + scale_fill_manual(values = my_palette)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/UMAP-split-TNM.pdf',height = 18,width = 20)
+
+
+##制作细胞比例图
+cellratio1 <- prop.table(table(seu.obj$cell_type, seu.obj$sample_id),margin = 2)
+cellratio1 <- as.data.frame(cellratio1)
+colnames(cellratio1) <- c("Cell_type", "Paitient", "Ratio")
+
+cellratio1$Sample<-ifelse(cellratio1$Paitient%in%c("18P","20P","23P","25P")
+                       ,"Adjacent","Tumor")
+cellratio1$Sex<-ifelse(cellratio1$Paitient%in%c("18P","18T","20T")
+                    ,"Female","Male")
+
+cellratio1$Grade<-ifelse(cellratio1$Paitient%in%c("18P","23P","18T","23T",'25P')
+                      ,"Poorly differentiated","Moderately differentiated")
+
+cellratio1$Grade2<-ifelse(cellratio1$Grade%in%c("Poorly differentiated")
+                       ,"Grade III","Grage II")
+cellratio1$TNM<-ifelse(cellratio1$Paitient%in%c("18P","18T")
+                    ,"T3N1MX",
+                    ifelse(cellratio1$Paitient%in%c("20T")
+                           ,"T2NXMX",
+                           ifelse(cellratio1$Paitient%in%c("23P","23T")
+                                  ,"T2NXMX",
+                                  ifelse(cellratio1$Paitient%in%c("25P")
+                                         ,"T4N1M0",'T2N0M0'
+                                  )
+                           )
+                    ))
+
+my_palette <-c("#843C39", "#8C6D31", "#FF69B4", "#3182BD", "#CDB5CD",
+               "#BD9E39", "#E7BA52", "#31A354", "#E41A1C", "#8B8B00",
+               "#9ECAE1", "#AD494A", "#A1D99B", "#C7E9C0", "#99600F",
+               "#C3BC3F", "#D6616B", "#3A5FCD", "#1B9E77", "#FDAE6B", 
+               "#66A61E", "#F1788D", "#B9D3EE", "#E7969C",'#CDAD00',
+               '#CD2626','#CD6090','#CD2990','#B452CD','#FFDEAD','#FF7F00')
+
+Normal_ratio <- subset(cellratio1, Cell_type == "Malignant&Cholangiocyte")
+ordered_orig.ident1 <- Normal_ratio$Paitient[order(Normal_ratio$Ratio)]
+cellratio1$Paitient <- factor(cellratio1$Paitient, levels = ordered_orig.ident1)
+cellratio1$Cell_type <- factor(cellratio1$Cell_type, levels = c( "B cell","DC","Fibroblast", 'Macrophage', "T&NK", "Hepatocyte","Endothelial cell", "Malignant&Cholangiocyte"))
+# 基础堆叠条形图
+p1 <- ggplot(cellratio1, aes(x = Paitient, y = Ratio, fill = Cell_type)) +
+  geom_bar(position = "fill", stat = "identity", color = 'white', alpha = 0.8, width = 0.95) +
+  scale_fill_manual(values = c(
+    "T&NK" = "#843C39", "Endothelial cell" = "#8C6D31",
+    "DC" = "#FF69B4", "Malignant&Cholangiocyte" = "#3182BD", "Macrophage" = "#CDB5CD",
+    "B cell" = "#BD9E39", "Hepatocyte" = "#E7BA52",  "Fibroblast" = "#31A354")) +
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), axis.title.x = element_blank())
+# 添加注释数据（Treatment, Treatment_type, Stage）
+# 提取每个样本的唯一注释值
+p2 <- ggplot(cellratio1, aes(x = Paitient)) +
+  geom_tile(aes(y = 0.28, fill = Sample), height = 0.02) +  # 第一层注释
+  geom_tile(aes(y = 0.26, fill = Sex), height = 0.02) +  # 第二层注释
+  geom_tile(aes(y = 0.24, fill = Grade), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.22, fill = Grade2), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.20, fill = TNM), height = 0.02) +  # 第三层注释
+  scale_fill_manual(values = c(
+    "Adjacent" = "orange", "Tumor" = "#B9D3EE",
+    "Female" = "#66C2A5", "Male" = "#FC8D62", "Poorly differentiated" = "#8DA0CB",
+    "Moderately differentiated" = "#A6D854", "Grade III" = "#FFD92F", "Grage II" = "#E78AC3", "T3N1MX" = "#843C39","T2NXMX" = "#FDAE6B","T4N1M0" = "#D6616B","T2N0M0" ='#CD6090'
+  )) +
+  theme_void() +
+  theme(legend.position = "right")
+# 组合主图和注释图
+library(patchwork)
+combined_plot <- p1 / p2 + plot_layout(heights = c(2, 1))  # 主图和注释图按比例叠加
+combined_plot
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/Ratio01.pdf',height = 18,width = 15)
+
+
+merged.markers <- FindAllMarkers(
+  seu.obj,
+  only.pos = TRUE,
+  min.pct = 0.25,
+  logfc.threshold = 0.25,
+  test.use = "wilcox"
+)
+##绘制分cluster的热图
+merged.markers %>% group_by(cluster) %>% dplyr::filter(avg_log2FC > 1) %>% slice_head(n = 10) %>% ungroup() -> top10#n = 10
+p1<-DoHeatmap(subset(seu.obj, downsample = 50),features = top10$gene)+ NoLegend()#每个cluster取50个细胞
+p1
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/gene-heatmap01.pdf',height = 15,width = 15)
+#各细胞类群 功能注释验证
+#各亚群功能注释
+library(clusterProfiler)
+library(ClusterGVis)
+library(org.Hs.eg.db)
+#devtools::install_github("junjunlab/ClusterGVis")
+#  prepare  data  from  seurat  object
+Idents(seu.obj)<-'cell_type'
+top_markers <- merged.markers %>%
+  filter(p_val_adj < 0.05 & avg_log2FC > 1) %>%
+  group_by(cluster) %>%
+  slice_max(n = 30, order_by = avg_log2FC)
+st.data  <-  prepareDataFromscRNA(object  =  seu.obj,
+                                  diffData  =  top_markers,
+                                  showAverage  =  TRUE)
+
+#  check
+str(st.data)
+#  enrich  for  clusters
+enrich  <-  enrichCluster(object  =  st.data,
+                          OrgDb  =  org.Hs.eg.db,
+                          type  =  "BP",
+                          organism  =  "hsa",
+                          pvalueCutoff  =  0.5,
+                          topn  =  5,#选取gsea富集结果的前10
+                          seed  =  5201314)
+
+#  check
+head(enrich)
+#add gene  name
+#markGenes  =  unique(ductal.markers1$gene)[sample(1:length(unique(ductal.markers1$gene)),30,
+#                                                  replace  =  F)]#随机抽样筛选50个基因
+markGenes  = markers$genes
+#top_markers <- ductal.markers1 %>%
+#dplyr::arrange(desc(avg_log2FC)) %>%
+#  dplyr::slice_head(n = 45)  # 前 50 个高表达基因
+#markGenes <- top_markers$gene
+#  line  plot
+visCluster(object  =  st.data,
+           plot.type  =  "line")
+#  heatmap  plot
+#pdf('sc1.pdf',height  =  10,width  =  6,onefile  =  F)
+visCluster(object  =  st.data,
+           plot.type  =  "heatmap",
+           column_names_rot  =  45,
+           markGenes  =  markGenes,
+           cluster.order  =  c(1:9))
+#dev.off()
+#  add  bar  plot
+pdf('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/clustervis-top30-BP.pdf',height  =  20,width  =  16,onefile  =  F)
+# Use visCluster with correct arguments
+visCluster(object  =  st.data,
+           plot.type  =  "both",
+           column_names_rot  =  45,
+           show_row_dend  =  F,
+           markGenes  =  markGenes,
+           markGenes.side  =  "left",
+           annoTerm.data  =  enrich,
+           line.side  =  "left",
+           cluster.order  =  c(1:9),
+           go.col  =  rep(jjAnno::useMyCol("stallion",n  =5),each  =8  ),
+           add.bar  =  T)
+dev.off()
+
+#saveRDS(seu.obj,file = '/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/注释.RDS')
+seu.obj<-readRDS('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/注释.RDS')
+###提取T 细胞亚群进行亚分群 分析
+T_NK<-subset(seu.obj,cell_type=='T&NK')
+
+T_NK = T_NK %>% NormalizeData() %>%  
+  FindVariableFeatures() %>%  
+  ScaleData(features = rownames(.)) %>%  
+  RunPCA(pc.genes = VariableFeatures(.))  %>%
+  RunHarmony("orig.ident") %>%
+  FindNeighbors(dims = 1:20, reduction = "harmony") %>% 
+  FindClusters(resolution = 2) %>% 
+  RunUMAP(dims = 1:20,reduction = "harmony") %>% 
+  RunTSNE(dims = 1:20,reduction = "harmony")
+
+DimPlot(T_NK,pt.size = 0.5,label = TRUE)
+
+
+# 标记基因可视化
+# 中央记忆CD8+ T细胞 (Central Memory CD8+ T Cell, CD3+)
+FeaturePlot(object = T_NK, features = c("CD8B", "CD8A", "CCR7",'SELL','IL7R'),reduction = 'tsne')
+DotPlot(object = T_NK, features = c("CD8B", "CD8A", "CCR7",'SELL','IL7R'), group.by = "RNA_snn_res.2")
+
+#NKT 
+FeaturePlot(object = T_NK, features = c("KLRB1", "NKG7", "ZBTB16"))
+DotPlot(object = T_NK, features = c("KLRB1", "NKG7", "ZBTB16"), group.by = "RNA_snn_res.2")
+
+
+
+DotPlot(object = T_NK, features = c("CD8A", "CD8B",'CD4'), group.by = "RNA_snn_res.2")
+#CD8+     0,1,4,5,8,9,10,11,12,13,14,17,18
+#CD4+     2,15,
+#CD4+ CD8+ 3,6,7,
+#CD4- CD8-  16,19
+
+#功能分类
+genes<-list('Resident Memory T'=c("ANXA1",'CCL4','CCL4L2'),
+            'Naïve T'=c('CCR7','SELL', 'TCF7', 'LEF1'),
+            'Effector memory T'=c('GZMK','CST7','CRTAM','TUBA4A'),
+            'NKT'=c('NKG7','DDX17','XIST','NKTR','MACF1'),
+            'Cytotoxic T'=c('GNLY','FGFBP2','GZMB','FCGR3A'),
+            "NK" = c("CCL5","SLC30A1","GZMH","XCL1"),
+            "TM" = c('CD69','S1PR1','ITGAE'))
+DotPlot(object = T_NK, features = genes, group.by = "RNA_snn_res.2")
+
+#NKT      0,1,5,6,16,19
+#Naive T  3,7,15
+#Resident Memory T 17
+#Effector memory T  4,12,18
+#Cytotoxic T 13,14,9,10,11
+#NK 4
+#TM 8,2
+
+
+#细胞命名
+CD8+ NKT  0,1,5
+CD4+ CD8+ NKT 6
+CD4- CD8- NKT 16,19
+CD4+ CD8+ Naive T 3,7
+CD4+ Naive T 15
+CD8+ Resident Memory T 17
+CD8+ Effector memory T 12
+CD3+ Central Memory CD8+ T Cell 18
+CD8+ Effector memory T 13,14,9,10,11
+CD8+ NK 4
+CD8+ TM 8
+CD4+ TM 2
+
+
+#
+new.cluster.ids <- c("CD8+ NKT",#0
+                     "CD8+ NKT",#1
+                     "CD4+ TM", #2   
+                     "CD4+ CD8+ Naive T", #3   
+                     "CD8+ NK", #4 
+                     "CD8+ NKT",#5
+                     "CD4+ CD8+ NKT",#6
+                     "CD4+ CD8+ Naive T",#7
+                     "CD8+ TM" ,#8
+                     "CD8+ Effector memory T", #9
+                     "CD8+ Effector memory T",#10
+                     "CD8+ Effector memory T",#11
+                     "CD8+ Effector memory T",#12
+                     "CD8+ Effector memory T",#13
+                     "CD8+ Effector memory T",#14
+                     'CD4+ Naive T',#15
+                     'CD4- CD8- NKT',#16
+                    'CD8+ Resident Memory T',#17
+                    'CD3+ Central Memory CD8+ T Cell',#18
+                    'CD4- CD8- NKT'#19
+)
+length(new.cluster.ids)
+names(new.cluster.ids) <- levels(T_NK)
+any(is.na(T_NK@active.ident))
+T_NK <- RenameIdents(T_NK, new.cluster.ids)
+T_NK$cell_type2 <- Idents(T_NK)
+
+
+Tcell.markers.all  <-  Seurat::FindAllMarkers(T_NK,
+                                              only.pos  =  TRUE,
+                                              min.pct  =  0.2,
+                                              logfc.threshold  =  0.5)
+#跟据这14个群   分别进行go kegg  功能富集分析   鉴定细胞功能  辅助注释
+Tcell.markers1 <- Tcell.markers.all %>%
+  dplyr::group_by(cluster) %>%
+  dplyr::top_n(n = 10, wt = avg_log2FC)
+#  prepare  data  from  seurat  object
+st.data  <-  prepareDataFromscRNA(object  =  T_NK,
+                                  diffData  =  Tcell.markers1,
+                                  showAverage  =  TRUE)
+enrich  <-  enrichCluster(object  =  st.data,
+                          OrgDb  =  org.Hs.eg.db,
+                          type  =  "BP",
+                          organism  =  "hsa",
+                          pvalueCutoff  =  0.5,
+                          topn  =  5,
+                          seed  =  5201314)
+#  check
+head(enrich)
+
+
+#add gene  name
+markGenes  =  unique(Tcell.markers1$gene)[sample(1:length(unique(Tcell.markers1$gene)),20,
+                                                 replace  =  F)]#随机抽样筛选50个基因
+#  line  plot
+visCluster(object  =  st.data,
+           plot.type  =  "line")
+
+
+#  heatmap  plot
+#pdf('sc1.pdf',height  =  10,width  =  6,onefile  =  F)
+visCluster(object  =  st.data,
+           plot.type  =  "heatmap",
+           column_names_rot  =  45,
+           markGenes  =  markGenes,
+           cluster.order  =  c(1:11))
+#dev.off()
+
+colors <- jjAnno::useMyCol("stallion", n = length(table(enrich$group)))
+# 根据 table(enrich$group) 的分布，重复每种颜色
+go.col <- rep(colors, times = table(enrich$group))
+
+#  add  bar  plot
+pdf('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/T-NK注释/T-NK-sc2.pdf',height  =  20,width  =  16,onefile  =  F)
+# Use visCluster with correct arguments
+visCluster(
+  object = st.data,                # 输入数据（矩阵或数据框）
+  plot.type = "both",            # 仅绘制热图
+  column_names_rot = 45,            # 列标签旋转45度
+  show_row_dend = FALSE,            # 不显示行聚类树状图
+  show_column_dend = FALSE,         # 不显示列聚类树状图
+  markGenes = markGenes,            # 需要标注的基因列表（如差异基因）
+  markGenes.side = "left",          # 基因标注在左侧
+  annoTerm.data = enrich,           # 功能注释数据（如GO/KEGG富集结果）
+  go.col = go.col,                  # 功能注释颜色映射
+  add.line = FALSE,                 # 不添加辅助线条
+  add.bar = TRUE,                  # 不添加条形图
+  cluster.order = c(1:11)           # 指定聚类顺序（按编号1~11排列）
+)
+dev.off()
+
+dev.new()
+umap = T_NK@reductions$umap@cell.embeddings %>%  #坐标信息#提取umap数据的方式
+  as.data.frame() %>% 
+  cbind(cell_type = T_NK@meta.data[["cell_type2"]]) 
+#umap$cell_type=paste0("C",umap$cell_type)
+colnames(umap)[1:2]=c("UMAP_1","UMAP_2")
+umap_data=umap
+metadata_column=T_NK$cell_type2
+#my_palette <- brewer.pal(12, "Set3")  # "Set3" 是一个可以生成多种颜色的调色板
+p <- ggplot(umap_data,aes(x= UMAP_1 , y = UMAP_2 ,color = cell_type)) +  geom_point(size = 0.9 , alpha =1 )  +  scale_fill_manual(values = my_palette) 
+
+p21= p  + theme(panel.grid.major = element_blank(), #主网格线
+                panel.grid.minor = element_blank(), #次网格线
+                panel.border = element_blank(), #边框
+                axis.title = element_blank(),  #轴标题
+                axis.text = element_blank(), # 文本
+                axis.ticks = element_blank(),
+                panel.background = element_rect(fill = 'white'), #背景色
+                plot.background=element_rect(fill="white"))
+p21
+p31 <- p21 +         
+  theme(
+    legend.title = element_blank(), #修改legend.title， element_blank（）为空
+    #legend.position = "none",#删去所有图例
+    #legend.justification = "top",#右上角对齐
+    #legend.position = "bottom",
+    legend.position = c(0.9,0.5),#相对于左边下边的位置，0-1
+    legend.justification = c( "top"),#legend.direction = "horizontal",
+    legend.box.just = "right",#边框右边对齐
+    legend.margin = margin(0, 1, 1, 1),#图例和图例边框之间的空白大小
+    legend.key=element_rect(fill='white'), #
+    legend.text = element_text(size=5), #设置legend标签的大小
+    legend.key.size=unit(0.08,'cm') )   # 设置legend标签之间的大小
+
+p31+guides(color = guide_legend(
+  ncol = 4, override.aes = list(size=2.5),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))# 设置图例摆放方式
+p41 <- p31 + 
+  geom_segment(aes(x = min(umap$UMAP_1) , y = min(umap$UMAP_2) ,
+                   xend = min(umap$UMAP_1) +3, yend = min(umap$UMAP_2) ),
+               colour = "black", size=1,arrow = arrow(length = unit(0.3,"cm")))+ 
+  geom_segment(aes(x = min(umap$UMAP_1)  , y = min(umap$UMAP_2)  ,
+                   xend = min(umap$UMAP_1) , yend = min(umap$UMAP_2) + 3),
+               colour = "black", size=1,arrow = arrow(length = unit(0.3,"cm"))) +
+  annotate("text", x = min(umap$UMAP_1) +1.5, y = min(umap$UMAP_2) -1, label = "UMAP_1",
+           color="black",size = 3, fontface="bold" ) + 
+  annotate("text", x = min(umap$UMAP_1) -1, y = min(umap$UMAP_2) + 1.5, label = "UMAP_2",
+           color="black",size = 3, fontface="bold" ,angle=90) 
+
+
+p51<-p41+guides(color = guide_legend(
+  ncol = 3, override.aes = list(size=5),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))+# 设置图例摆放方式+         
+  theme(
+    legend.title = element_blank(), #修改legend.title， element_blank（）为空
+    #legend.position = "none",#删去所有图例
+    #legend.justification = "top",#右上角对齐
+    #legend.position = "bottom",
+    legend.position = c(0.9,0.18),#相对于左边下边的位置，0-1
+    legend.justification = c( "top"),#legend.direction = "horizontal",
+    legend.box.just = "right",#边框右边对齐
+    legend.margin = margin(0, 1, 1, 1),#图例和图例边框之间的空白大小
+    legend.key=element_rect(fill='white'), #
+    legend.text = element_text(size=18), #设置legend标签的大小
+    legend.key.size=unit(0.09,'cm') )   # 设置legend标签之间的大小
+p61<-p51+guides(color = guide_legend(
+  ncol = 1, override.aes = list(size=8),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))# 设置图例摆放方式
+p61
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/T-NK注释/T-NK-UMAP01.pdf',height = 15,width = 16)
+
+
+#绘制细胞比例
+cellratio1 <- prop.table(table(T_NK$cell_type2, T_NK$sample_id),margin = 2)
+cellratio1 <- as.data.frame(cellratio1)
+colnames(cellratio1) <- c("Cell_type", "Paitient", "Ratio")
+
+cellratio1$Sample<-ifelse(cellratio1$Paitient%in%c("18P","20P","23P","25P")
+                          ,"Adjacent","Tumor")
+cellratio1$Sex<-ifelse(cellratio1$Paitient%in%c("18P","18T","20T")
+                       ,"Female","Male")
+
+cellratio1$Grade<-ifelse(cellratio1$Paitient%in%c("18P","23P","18T","23T",'25P')
+                         ,"Poorly differentiated","Moderately differentiated")
+
+cellratio1$Grade2<-ifelse(cellratio1$Grade%in%c("Poorly differentiated")
+                          ,"Grade III","Grage II")
+cellratio1$TNM<-ifelse(cellratio1$Paitient%in%c("18P","18T")
+                       ,"T3N1MX",
+                       ifelse(cellratio1$Paitient%in%c("20T")
+                              ,"T2NXMX",
+                              ifelse(cellratio1$Paitient%in%c("23P","23T")
+                                     ,"T2NXMX",
+                                     ifelse(cellratio1$Paitient%in%c("25P")
+                                            ,"T4N1M0",'T2N0M0'
+                                     )
+                              )
+                       ))
+
+my_palette <-c("#843C39", "#8C6D31", "#FF69B4", "#3182BD", "#CDB5CD",
+               "#BD9E39", "#E7BA52", "#31A354", "#E41A1C", "#8B8B00",
+               "#9ECAE1", "#AD494A", "#A1D99B", "#C7E9C0", "#99600F",
+               "#C3BC3F", "#D6616B", "#3A5FCD", "#1B9E77", "#FDAE6B", 
+               "#66A61E", "#F1788D", "#B9D3EE", "#E7969C",'#CDAD00',
+               '#CD2626','#CD6090','#CD2990','#B452CD','#FFDEAD','#FF7F00')
+
+Normal_ratio <- subset(cellratio1, Cell_type == "CD4- CD8- NKT")
+ordered_orig.ident1 <- Normal_ratio$Paitient[order(Normal_ratio$Ratio)]
+cellratio1$Paitient <- factor(cellratio1$Paitient, levels = ordered_orig.ident1)
+cellratio1$Cell_type <- factor(cellratio1$Cell_type, levels = c( "CD8+ NKT","CD4+ TM","CD4+ CD8+ Naive T", 'CD8+ NK', "CD4+ CD8+ NKT", "CD8+ TM","CD8+ Effector memory T", "CD4+ Naive T",
+                                                                 'CD8+ Resident Memory T','CD3+ Central Memory CD8+ T Cell','CD4- CD8- NKT'))
+# 基础堆叠条形图
+p1 <- ggplot(cellratio1, aes(x = Paitient, y = Ratio, fill = Cell_type)) +
+  geom_bar(position = "fill", stat = "identity", color = 'white', alpha = 0.8, width = 0.95) +
+  scale_fill_manual(values = c(
+    "CD8+ NKT" = "#843C39", "CD4+ TM" = "#8C6D31",
+    "CD4+ CD8+ Naive T" = "#FF69B4", 'CD8+ NK' = "#3182BD", "CD4+ CD8+ NKT" = "#CDB5CD",
+    "CD8+ TM" = "#BD9E39", "CD8+ Effector memory T" = "#E7BA52",  "CD4+ Naive T" = "#31A354",'CD4- CD8- NKT'="#E41A1C",'CD8+ Resident Memory T'="#8B8B00",'CD3+ Central Memory CD8+ T Cell'='#9ECAE1')) +
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), axis.title.x = element_blank())
+# 添加注释数据（Treatment, Treatment_type, Stage）
+# 提取每个样本的唯一注释值
+p2 <- ggplot(cellratio1, aes(x = Paitient)) +
+  geom_tile(aes(y = 0.28, fill = Sample), height = 0.02) +  # 第一层注释
+  geom_tile(aes(y = 0.26, fill = Sex), height = 0.02) +  # 第二层注释
+  geom_tile(aes(y = 0.24, fill = Grade), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.22, fill = Grade2), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.20, fill = TNM), height = 0.02) +  # 第三层注释
+  scale_fill_manual(values = c(
+    "Adjacent" = "orange", "Tumor" = "#B9D3EE",
+    "Female" = "#66C2A5", "Male" = "#FC8D62", "Poorly differentiated" = "#8DA0CB",
+    "Moderately differentiated" = "#A6D854", "Grade III" = "#FFD92F", "Grage II" = "#E78AC3", "T3N1MX" = "#843C39","T2NXMX" = "#FDAE6B","T4N1M0" = "#D6616B","T2N0M0" ='#CD6090'
+  )) +
+  theme_void() +
+  theme(legend.position = "right")
+# 组合主图和注释图
+library(patchwork)
+combined_plot <- p1 / p2 + plot_layout(heights = c(2, 1))  # 主图和注释图按比例叠加
+combined_plot
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/T-NK注释/T-NKRatio01.pdf',height = 18,width = 15)
+
+saveRDS(T_NK,'/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/T-NK注释/T-NK.RDS')
+###将t-nk的细胞注释名称替换到 seu.obj 
+library(Seurat)
+
+# 加载数据
+seu_meta <- seu.obj@meta.data
+T_NK_meta <- T_NK@meta.data
+# 统一为字符型（避免因子水平冲突）
+seu_meta$cell_type <- as.character(seu_meta$cell_type)
+T_NK_meta$cell_type2 <- as.character(T_NK_meta$cell_type2)
+# 合并共有行名的 cell_type2 到 cell_type
+common <- intersect(rownames(T_NK_meta), rownames(seu_meta))
+seu_meta[common, "cell_type"] <- T_NK_meta[common, "cell_type2"]
+# 重新定义因子水平
+all_cell_types <- unique(c(seu_meta$cell_type, T_NK_meta$cell_type2))
+seu_meta$cell_type <- factor(seu_meta$cell_type, levels = all_cell_types)
+# 更新到 Seurat 对象
+seu.obj@meta.data <- seu_meta
+# 验证结果
+DimPlot(seu.obj, group.by = "cell_type", label = TRUE)
+
+###提取肿瘤上皮细胞进行亚分群
+EPi<-subset(seu.obj,cell_type=="Malignant&Cholangiocyte")
+
+EPi = EPi %>% NormalizeData() %>%  
+  FindVariableFeatures() %>%  
+  ScaleData(features = rownames(.)) %>%  
+  RunPCA(pc.genes = VariableFeatures(.))  %>%
+  RunHarmony("orig.ident") %>%
+  FindNeighbors(dims = 1:20, reduction = "harmony") %>% 
+  FindClusters(resolution = 1) %>% 
+  RunUMAP(dims = 1:20,reduction = "harmony") %>% 
+  RunTSNE(dims = 1:20,reduction = "harmony")
+
+DimPlot(EPi,pt.size = 0.5,label = TRUE)
+saveRDS(EPi,file='/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/EPI.RDS')
+saveRDS(T_NK,file='/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/T-NK注释/T_NK.RDS')
+saveRDS(seu.obj,file='/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/注释/all.RDS')
+
+###infercnv输入文件准备
+#耐药 epithelial infercnv
+rm(list=ls())
+library(dplyr)
+library(Seurat)
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(ggplot2)
+library(cowplot)
+library(clustree)
+library(tibble)
+#加载rds数据-分辨率1.0
+merged<-seu.obj
+#注释文件
+annotation <- as.data.frame(merged$cell_type)
+annotation$cellID <- rownames(annotation)
+annotation$celltype <- annotation$`merged$celltype`
+annotation1<-annotation[annotation$`merged$cell_type` %in% c('Malignant&Cholangiocyte','B cell'),]
+#ductal
+ductal<-EPi
+
+annotation_dt<- as.data.frame(ductal$RNA_snn_res.1)
+annotation_dt$cellID <- rownames(annotation_dt)
+annotation_dt$celltype <- annotation_dt$`ductal$RNA_snn_res.1`
+annotation_dt<-annotation_dt[,c(2,3)]
+annotation_dt$celltype<-paste0('C',annotation_dt$celltype)
+#t
+table(merged@meta.data[["cell_type"]])
+annotation1_t<-annotation1[annotation1$`merged$cell_type` %in% c('B cell'),]
+colnames(annotation1_t)<-c('celltype',"cellID")
+annotation1_t<-annotation1_t[,c(2,1)]
+#rbind
+annotation_dt1<-rbind(annotation1_t,annotation_dt)
+#基因注释
+# 加载包
+library(AnnoProbe)
+geneInfor=annoGene(rownames(merged),"SYMBOL",'human')
+colnames(geneInfor)
+geneInfor=geneInfor[with(geneInfor, order(chr, start)),c(1,4:6)]
+geneInfor=geneInfor[!duplicated(geneInfor[,1]),]
+length(unique(geneInfor[,1]))
+colnames(geneInfor)<-NULL
+head(geneInfor)
+write.table(geneInfor,file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_GENE_ANNO.txt",sep = '\t',quote = F,col.names = F,row.names = F)
+###1 提取scRNA-seq表达量的原始矩阵
+raw_counts_matrix <- as.data.frame(GetAssayData(merged, layer = "counts", assay = "RNA"))
+count_matrix =raw_counts_matrix [rownames(raw_counts_matrix) %in% geneInfor[,1],]
+count_matrix =count_matrix [match( geneInfor[,1], rownames(count_matrix ) ),] 
+
+count_matrix1<-count_matrix[,colnames(count_matrix)%in%annotation_dt1$cellID]
+count_matrix1=count_matrix1 [match( geneInfor[,1], rownames(count_matrix1 ) ),] 
+dim(count_matrix1 )
+library(data.table)
+write.table(count_matrix1,file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_表达量的原始矩阵.txt",sep = '\t',quote = F)
+#这一步用于匹配，暂时不运行
+annotation_dt1 <- annotation_dt1[match(colnames(count_matrix1), annotation_dt1$cellID), ]
+rownames(annotation_dt1)<- NULL
+colnames(annotation_dt1) <- NULL
+write.table(annotation_dt1,file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_cellAnn.txt",sep = '\t',quote = F,col.names = F,row.names = F)
+library(infercnv)
+###INFERCNV
+infercnv_obj <- CreateInfercnvObject(
+  raw_counts_matrix ="/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_表达量的原始矩阵.txt",
+  annotations_file ="/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_cellAnn.txt",
+  delim = "\t",
+  gene_order_file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_GENE_ANNO.txt",
+  ref_group_names = c("B cell")
+)
+#save(infercnv_obj,file="/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_infercnv_input.rda")
+
+#根据infercnv 鉴定良恶性细胞 --打分
+data=read.table("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/B/infercnv.observations.txt", header=T)
+Anno<-read.table("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/ductal_B_cellAnn.txt",sep = '\t')
+colnames(Anno)<-c('cellID',"cellType")
+expr=data %>% as.matrix()
+expr.scale =scale(t(expr))
+
+tmp1=sweep(expr.scale, 2, apply(expr.scale, 2, min),'-')
+tmp2=apply(expr.scale, 2, max) - apply(expr.scale,2,min)
+
+expr_1=t(2*sweep(tmp1, 2, tmp2, "/")-1)
+
+cnv_score=as.data.frame(colSums(expr_1 * expr_1))
+colnames(cnv_score)="cnv_score"
+#cnv_score$cnv_score = log10(cnv_score$cnv_score + 1)#log1p()（自然对数）或sqrt()函数
+# 将 CNV评分 归一化到 0 到 1
+min_score = min(cnv_score$cnv_score)
+max_score = max(cnv_score$cnv_score)
+cnv_score$cnv_score = (cnv_score$cnv_score - min_score) / (max_score - min_score) * 7.5
+range(cnv_score$cnv_score)
+cnv_score=rownames_to_column(cnv_score, var='cell')
+colnames(cnv_score)<-c('cellID',"cnv_score")
+
+
+
+
+
+colnames(Anno)[2]="cluster"
+test=merge(cnv_score,Anno,by="cellID", all=F)
+#小提琴图
+#my_palette<-c("#843C39","#8C6D31", "#FF69B4", "#3182BD", "#CDB5CD","#BD9E39", "#E7BA52", "#31A354", "#E41A1C", "#8B8B00","#9ECAE1", "#AD494A", "#A1D99B","#C7E9C0")
+ggplot2::ggplot(test,aes(x=cluster,y=cnv_score))+
+  geom_violin(aes(fill=cluster),cex=1.2)+#根据Ancestry的不同因子使用不同颜色，其实用R默认颜色也不错，这里只是展示一下如何提取喜欢的图片颜色。
+  scale_fill_manual(values=my_palette)+
+  geom_boxplot(width=0.1,cex=1.2)+
+  theme_classic(base_size=20)+
+  theme(axis.text=element_text(color='black'),
+        legend.position='none')+geom_line() +
+  scale_y_continuous(limits=c(0,2))  # 设置Y轴范围从0到100
+
+#峰峦图
+p<-ggplot(test, aes(x = cnv_score, y = cluster,fill = cluster)) +
+  geom_density_ridges(rel_min_height = 0.01)+
+  scale_fill_manual(values = my_palette) +
+  scale_x_continuous(expand = c(0, 0)) +   #用于控制离坐标轴的距离
+  scale_y_discrete(expand = c(0,0))+  #用于控制离坐标轴的距离
+  theme_ridges(font_size = 13, grid = TRUE)+
+  theme()+scale_x_continuous(limits=c(0,2))+
+  #scale_fill_brewer(palette = 10)+#scale_fill_brewer(palette = 4)，可以使用ggplot定制主体颜色，有多个主题
+  labs(
+    title = 'sub-Epi cell infercnv score'
+  )
+p
+#修改参数  添加红线
+p <- ggplot(test, aes(x = cnv_score, y = cluster, fill = cluster)) +
+  geom_density_ridges(rel_min_height = 0.01) +
+  scale_fill_manual(values = my_palette) +
+  scale_x_continuous(expand = c(0, 0), limits = c(0, 2), labels = percent_format()) +  # 转换为百分比
+  scale_y_discrete(expand = c(0, 0)) +
+  theme_ridges(font_size = 13, grid = FALSE) +
+  theme(
+    axis.text.x = element_text(size = 14),  # 修改横坐标字体大小
+    axis.text.y = element_text(size = 14),  # 修改纵坐标字体大小
+    axis.title.x = element_text(size = 16), # 修改横轴标题字体大小
+    axis.title.y = element_text(size = 16),  # 修改纵轴标题字体大小
+    #panel.grid.major = element_blank(),  # 移除主网格线
+    #panel.grid.minor = element_blank(),  # 移除次网格线
+    panel.background = element_blank()   # 使背景透明
+  ) +
+  geom_vline(xintercept = c(0.5, 1, 1.5), linetype = "dashed", color = "red") + # 添加红色虚线
+  labs(
+    title = "Infercnv score(%) of Malignant&Cholangiocyte",
+    x = "CNV Score (%)",  # 修改横轴标签
+    y = "Cluster"         # 修改纵轴标签
+  )
+p
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/infercnv-score.pdf',height = 15,width = 16)
+
+
+
+##############################################################计算不同样本类型的cnv指数
+#这里使用绝对值偏离1 来计算cnv指数
+# 计算每个基因相对于正常值 1 的偏离
+cnv_deviation <- t(abs(data - 1))
+# 计算每个细胞的 CNV 评分（按行求和或平均）
+cnv_scores=as.data.frame(rowSums(cnv_deviation))
+colnames(cnv_scores)="cnv_score"
+cnv_scores$cellID<- rownames(cnv_scores) 
+row.names(cnv_scores)<-NULL
+Anno1<-Anno
+Anno1$group<-substr(Anno$cellID, 2, 4)
+sample_info <- Anno1[,c(1,3)] # 填入实际样本类型
+#添加临床信息
+sample_info$Sample<-ifelse(sample_info$group%in%c("18P","20P","23P","25P")
+                          ,"Adjacent","Tumor")
+sample_info$Sex<-ifelse(sample_info$group%in%c("18P","18T","20T")
+                       ,"Female","Male")
+
+sample_info$Grade<-ifelse(sample_info$group%in%c("18P","23P","18T","23T",'25P')
+                         ,"Poorly differentiated","Moderately differentiated")
+
+sample_info$Grade2<-ifelse(sample_info$Grade%in%c("Poorly differentiated")
+                          ,"Grade III","Grage II")
+sample_info$TNM<-ifelse(sample_info$group%in%c("18P","18T")
+                       ,"T3N1MX",
+                       ifelse(sample_info$group%in%c("20T")
+                              ,"T2NXMX",
+                              ifelse(sample_info$group%in%c("23P","23T")
+                                     ,"T2NXMX",
+                                     ifelse(sample_info$group%in%c("25P")
+                                            ,"T4N1M0",'T2N0M0'
+                                     )
+                              )
+                       ))
+
+# 合并数据
+cnv_data=merge(cnv_scores,sample_info,by="cellID", all=F)
+# 按样本类型计算平均 CNV 评分
+library(dplyr)
+cnv_scores_by_sample <- cnv_data %>%
+  group_by(group) %>%
+  summarise(mean_cnv_score = mean(cnv_score))
+library(ggplot2)
+library(ggpubr)
+
+#根据样本 绘图
+ggplot(cnv_data, aes(x = group, y = cnv_score)) +
+  geom_boxplot() +
+  labs(title = "CNV Score by Sample Group", x = "Sample Group", y = "CNV Score")
+ggplot2::ggplot(cnv_data,aes(x=group,y=cnv_score))+
+  geom_violin(aes(fill=group),cex=1.2)+#根据Ancestry的不同因子使用不同颜色，其实用R默认颜色也不错，这里只是展示一下如何提取喜欢的图片颜色。
+  scale_fill_manual(values=my_palette)+
+  geom_boxplot(width=0.1,cex=1.2)+
+  
+  theme_classic(base_size=20)+
+  theme(axis.text=element_text(color='black'),
+        legend.position='none')+geom_line() +
+  scale_y_continuous(limits=c(0, 800))  # 设置Y轴范围从0到100
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/infercnv-score-sample.pdf',height = 10,width = 10)
+
+#根据Sex
+my_comparisons<-list(c("Female","Male"))
+ggplot2::ggplot(cnv_data,aes(x=Sex,y=cnv_score))+
+  geom_violin(aes(fill=Sex),cex=1.2)+#根据Ancestry的不同因子使用不同颜色，其实用R默认颜色也不错，这里只是展示一下如何提取喜欢的图片颜色。
+  scale_fill_manual(values=my_palette)+
+  geom_boxplot(width=0.1,cex=1.2)+
+  theme_classic(base_size=20)+
+  stat_compare_means(
+    comparisons = my_comparisons,  # 指定比较的组
+    method = "wilcox.test",        # 选择 Wilcoxon 检验
+    label = "p.signif",            # 显示 *、**、***
+    size = 6,                      # 调整字体大小
+    label.y = 1400,                 # 控制 p 值标签位置
+    bracket.size = 1,              # 加粗括号
+    tip.length = 0.05,             # 调整括号两端的短线长度
+    step.increase = 0.1,           # 调整括号之间的间距
+    hjust = 0.5                    # 让文本居中
+  ) +           # 轻微调整垂直位置) +  # 添加统计学差异
+  theme(axis.text=element_text(color='black'),
+        legend.position='none')+geom_line() +
+  scale_y_continuous(limits=c(0, 1500))  # 设置Y轴范围从0到100
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/infercnv-score-sex.pdf',height = 10,width = 10)
+
+#根据sample
+my_comparisons<-list(c("Adjacent","Tumor"))
+ggplot2::ggplot(cnv_data,aes(x=Sample,y=cnv_score))+
+  geom_violin(aes(fill=Sample),cex=1.2)+#根据Ancestry的不同因子使用不同颜色，其实用R默认颜色也不错，这里只是展示一下如何提取喜欢的图片颜色。
+  scale_fill_manual(values=my_palette)+
+  geom_boxplot(width=0.1,cex=1.2)+
+  theme_classic(base_size=20)+
+  stat_compare_means(
+    comparisons = my_comparisons,  # 指定比较的组
+    method = "wilcox.test",        # 选择 Wilcoxon 检验
+    label = "p.signif",            # 显示 *、**、***
+    size = 6,                      # 调整字体大小
+    label.y = 1400,                 # 控制 p 值标签位置
+    bracket.size = 1,              # 加粗括号
+    tip.length = 0.05,             # 调整括号两端的短线长度
+    step.increase = 0.1,           # 调整括号之间的间距
+    hjust = 0.5                    # 让文本居中
+  ) +           # 轻微调整垂直位置) +  # 添加统计学差异
+  theme(axis.text=element_text(color='black'),
+        legend.position='none')+geom_line() +
+  scale_y_continuous(limits=c(0, 1500))  # 设置Y轴范围从0到100
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/infercnv-score-sample.pdf',height = 10,width = 10)
+
+
+#根据Grade
+my_comparisons<-list(c("Poorly differentiated","Moderately differentiated"))
+ggplot2::ggplot(cnv_data,aes(x=Grade,y=cnv_score))+
+  geom_violin(aes(fill=Grade),cex=1.2)+#根据Ancestry的不同因子使用不同颜色，其实用R默认颜色也不错，这里只是展示一下如何提取喜欢的图片颜色。
+  scale_fill_manual(values=my_palette)+
+  geom_boxplot(width=0.1,cex=1.2)+
+  theme_classic(base_size=20)+
+  stat_compare_means(
+    comparisons = my_comparisons,  # 指定比较的组
+    method = "wilcox.test",        # 选择 Wilcoxon 检验
+    label = "p.signif",            # 显示 *、**、***
+    size = 6,                      # 调整字体大小
+    label.y = 1400,                 # 控制 p 值标签位置
+    bracket.size = 1,              # 加粗括号
+    tip.length = 0.05,             # 调整括号两端的短线长度
+    step.increase = 0.1,           # 调整括号之间的间距
+    hjust = 0.5                    # 让文本居中
+  ) +           # 轻微调整垂直位置) +  # 添加统计学差异
+  theme(axis.text=element_text(color='black'),
+        legend.position='none')+geom_line() +
+  scale_y_continuous(limits=c(0, 1500))  # 设置Y轴范围从0到100
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/infercnv-score-Grade.pdf',height = 10,width = 10)
+
+
+#根据TNM
+my_comparisons<-list(c("T3N1MX","T2NXMX"),c('T4N1M0','T2N0M0'),c('T3N1MX','T4N1M0'))
+ggplot2::ggplot(cnv_data,aes(x=TNM,y=cnv_score))+
+  geom_violin(aes(fill=TNM),cex=1.2)+#根据Ancestry的不同因子使用不同颜色，其实用R默认颜色也不错，这里只是展示一下如何提取喜欢的图片颜色。
+  scale_fill_manual(values=my_palette)+
+  geom_boxplot(width=0.1,cex=1.2)+
+  theme_classic(base_size=20)+
+#  stat_compare_means(    comparisons = my_comparisons,  # 指定比较的组
+#    method = "wilcox.test",        # 选择 Wilcoxon 检验
+#    label = "p.signif",            # 显示 *、**、***
+#    size = 6,                      # 调整字体大小
+#    label.y = c(1500,1800,1600),                 # 控制 p 值标签位置
+#    bracket.size = 1,              # 加粗括号
+#    tip.length = 0.05,             # 调整括号两端的短线长度
+#    step.increase = 0.3,           # 调整括号之间的间距
+#    hjust = 0.5                    # 让文本居中
+#  ) +           # 轻微调整垂直位置) +  # 添加统计学差异
+  theme(axis.text=element_text(color='black'),
+        legend.position='none')+
+  scale_y_continuous(limits=c(0, 1000))  # 设置Y轴范围从0到100
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/infercnv-score-TNM.pdf',height = 10,width = 10)
+
+
+
+#根据峰峦图分布 将上述上皮细胞亚群C0 C19分为高中低恶性的细胞亚群  Low-grade malignancy   Intermediate-grade malignancy   High-grade malignancy 
+Epi<-readRDS('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/EPI.RDS')
+Idents(Epi) <- 'RNA_snn_res.1'
+new.cluster.ids <- c("Intermediate-grade malignancy",#0
+                     "Intermediate-grade malignancy",#1
+                     "Intermediate-grade malignancy", #2   
+                     "Intermediate-grade malignancy", #3   
+                     "Intermediate-grade malignancy", #4 
+                     "Intermediate-grade malignancy",#5
+                     "Intermediate-grade malignancy",#6
+                     "High-grade malignancy",#7
+                     "Intermediate-grade malignancy" ,#8
+                     "High-grade malignancy", #9
+                     "Low-grade malignancy",#10
+                     "Intermediate-grade malignancy",#11
+                     "Intermediate-grade malignancy",#12
+                     "Intermediate-grade malignancy",#13
+                     "High-grade malignancy",#14
+                     "Intermediate-grade malignancy", #15
+                     "High-grade malignancy",#16
+                     "Low-grade malignancy", #17
+                     "High-grade malignancy",#18
+                     "Low-grade malignancy"
+)
+length(new.cluster.ids)
+names(new.cluster.ids) <- levels(Epi)
+any(is.na(Epi@active.ident))
+Epi <- RenameIdents(Epi, new.cluster.ids)
+Epi$infercnv_type <- Idents(Epi)
+
+# 计算各组样本不同细胞群比例
+cellratio1 <- prop.table(table(Epi$infercnv_type, Epi$sample_id), margin = 2)
+cellratio1 <- as.data.frame(cellratio1)
+colnames(cellratio1) <- c("type", "sample_id", "ratio")
+
+
+Normal_ratio <- subset(cellratio1, type == "Low-grade malignancy")
+
+ordered_orig.ident1 <- Normal_ratio$sample_id[order(Normal_ratio$ratio)]
+cellratio1$sample_id <- factor(cellratio1$sample_id, levels = ordered_orig.ident1)
+# 确保 cell_type 是因子，并且有适当的水平
+cellratio1$type <- factor(cellratio1$type, levels = c("Low-grade malignancy","Intermediate-grade malignancy","High-grade malignancy"))
+ggplot(cellratio1, aes(x = sample_id, y = ratio, fill = type)) +
+  geom_bar(position = "fill", stat="identity", color = 'white', alpha = 0.8, width = 0.95) +
+  scale_fill_manual(values = my_palette) +  # 使用生成的颜色
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic()     #如何修改代码 使得输出的条形图 按照classial 所占比例从低到高进行排列
+
+cellratio1 <- prop.table(table(Epi$infercnv_type, Epi$sample_id),margin = 2)
+cellratio1 <- as.data.frame(cellratio1)
+colnames(cellratio1) <- c("infercnv_type", "Paitient", "Ratio")
+
+cellratio1$Sample<-ifelse(cellratio1$Paitient%in%c("18P","20P","23P","25P")
+                          ,"Adjacent","Tumor")
+cellratio1$Sex<-ifelse(cellratio1$Paitient%in%c("18P","18T","20T")
+                       ,"Female","Male")
+
+cellratio1$Grade<-ifelse(cellratio1$Paitient%in%c("18P","23P","18T","23T",'25P')
+                         ,"Poorly differentiated","Moderately differentiated")
+
+cellratio1$Grade2<-ifelse(cellratio1$Grade%in%c("Poorly differentiated")
+                          ,"Grade III","Grage II")
+cellratio1$TNM<-ifelse(cellratio1$Paitient%in%c("18P","18T")
+                       ,"T3N1MX",
+                       ifelse(cellratio1$Paitient%in%c("20T")
+                              ,"T2NXMX",
+                              ifelse(cellratio1$Paitient%in%c("23P","23T")
+                                     ,"T2NXMX",
+                                     ifelse(cellratio1$Paitient%in%c("25P")
+                                            ,"T4N1M0",'T2N0M0'
+                                     )
+                              )
+                       ))
+
+my_palette <-c("#843C39", "#8C6D31", "#FF69B4", "#3182BD", "#CDB5CD",
+               "#BD9E39", "#E7BA52", "#31A354", "#E41A1C", "#8B8B00",
+               "#9ECAE1", "#AD494A", "#A1D99B", "#C7E9C0", "#99600F",
+               "#C3BC3F", "#D6616B", "#3A5FCD", "#1B9E77", "#FDAE6B", 
+               "#66A61E", "#F1788D", "#B9D3EE", "#E7969C",'#CDAD00',
+               '#CD2626','#CD6090','#CD2990','#B452CD','#FFDEAD','#FF7F00')
+
+Normal_ratio <- subset(cellratio1, infercnv_type == "Low-grade malignancy")
+ordered_orig.ident1 <- Normal_ratio$Paitient[order(Normal_ratio$Ratio)]
+cellratio1$Paitient <- factor(cellratio1$Paitient, levels = ordered_orig.ident1)
+cellratio1$infercnv_type <- factor(cellratio1$infercnv_type, levels = c("Low-grade malignancy","Intermediate-grade malignancy","High-grade malignancy"))
+# 基础堆叠条形图
+p1 <- ggplot(cellratio1, aes(x = Paitient, y = Ratio, fill = infercnv_type)) +
+  geom_bar(position = "fill", stat = "identity", color = 'white', alpha = 0.8, width = 0.95) +
+  scale_fill_manual(values = my_palette) +
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), axis.title.x = element_blank())
+# 添加注释数据（Treatment, Treatment_type, Stage）
+# 提取每个样本的唯一注释值
+p2 <- ggplot(cellratio1, aes(x = Paitient)) +
+  geom_tile(aes(y = 0.28, fill = Sample), height = 0.02) +  # 第一层注释
+  geom_tile(aes(y = 0.26, fill = Sex), height = 0.02) +  # 第二层注释
+  geom_tile(aes(y = 0.24, fill = Grade), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.22, fill = Grade2), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.20, fill = TNM), height = 0.02) +  # 第三层注释
+  scale_fill_manual(values = c(
+    "Adjacent" = "orange", "Tumor" = "#B9D3EE",
+    "Female" = "#66C2A5", "Male" = "#FC8D62", "Poorly differentiated" = "#8DA0CB",
+    "Moderately differentiated" = "#A6D854", "Grade III" = "#FFD92F", "Grage II" = "#E78AC3", "T3N1MX" = "#843C39","T2NXMX" = "#FDAE6B","T4N1M0" = "#D6616B","T2N0M0" ='#CD6090'
+  )) +
+  theme_void() +
+  theme(legend.position = "right")
+# 组合主图和注释图
+library(patchwork)
+combined_plot <- p1 / p2 + plot_layout(heights = c(2, 1))  # 主图和注释图按比例叠加
+combined_plot
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/infercnv/EPI注释后-Ratio01.pdf',height = 12,width = 10)
+
+
+#使用addmodule算法区分良恶性细胞（此处放弃，结果不好）#####
+###############使用林老师选定的marker 鉴定恶性细胞
+Maglignant<-c('KRT17','KRT7','GATA6','KRT19','TSPAN8')
+gene_vector1=list(Maglignant=unlist(Maglignant))  
+EPi <- Seurat::AddModuleScore(EPi, 
+                                      features = gene_vector1) 
+signature.names1 <- paste0(names(gene_vector1), "_UCell")
+options(repr.plot.width=6, repr.plot.height=4)
+colnames(EPi@meta.data)
+table(EPi$orig.ident)
+Idents(EPi)<-'RNA_snn_res.1'
+p1=VlnPlot(EPi, features = 'Cluster1', 
+           group.by = "sample_id",pt.size = 0 ) + NoLegend() ;
+p1
+FeaturePlot(EPi,'Cluster1')
+
+
+VlnPlot(sc_dataset1, features = c("Cluster1"))
+
+
+ss1=EPi$Cluster1
+head(ss1)
+plot(sort(ss1))
+x1=1:length(ss1)
+y1=sort(ss1);  
+# 计算一阶导数
+dy1 <- diff(y1) / diff(x1)               # 一阶导数
+# 计算二阶导数
+d2y1 <- diff(dy1) / diff(x1[-length(x1)]) # 二阶导数
+
+# 找到二阶导数符号变化的点
+inflection_index1 <- which(diff(sign(d2y1)) != 0)[1]  # 找到二阶导数符号变化点
+inflection_x1 <- x1[inflection_index1 + 1]             # 对应的 x 值
+
+cat("拐点对应的x轴值:", inflection_x1, "\n")
+
+
+
+plot(x1, y1, type = "l", col = "black")
+fivenum(ss1)
+table(ss1 < 0.02)  
+table(ss1 < 0.02,EPi$orig.ident) 
+table(ss1 < 0.02,EPi$sample_id) 
+table(EPi$orig.ident)
+
+
+
+# 根据 ss 值为每个细胞打标签
+EPi$Label <- ifelse(ss1 < 0.02, "Normal", "Maglignant")
+# 按照新的标签分组画小提琴图
+# 创建数据框，用于绘制分组的小提琴图
+DimPlot(EPi, group.by = "Label", label = TRUE, label.size = 4) +
+  scale_color_manual(values = c("Normal"= "#A1D99B", "Maglignant" = "#CDAD00")) +
+  theme_classic()
+DimPlot(EPi, group.by = "Label", label = TRUE)
+# 计算各组样本不同细胞群比例
+cellratio1 <- prop.table(table(EPi$Label, EPi$sample_id), margin = 2)
+cellratio1 <- as.data.frame(cellratio1)
+colnames(cellratio1) <- c("type", "sample_id", "ratio")
+
+
+Normal_ratio <- subset(cellratio1, type == "Normal")
+
+ordered_orig.ident1 <- Normal_ratio$sample_id[order(Normal_ratio$ratio)]
+cellratio1$sample_id <- factor(cellratio1$sample_id, levels = ordered_orig.ident1)
+# 确保 cell_type 是因子，并且有适当的水平
+cellratio1$type <- factor(cellratio1$type, levels = unique(cellratio1$type))
+ggplot(cellratio1, aes(x = sample_id, y = ratio, fill = type)) +
+  geom_bar(position = "fill", stat="identity", color = 'white', alpha = 0.8, width = 0.95) +
+  scale_fill_manual(values = my_palette) +  # 使用生成的颜色
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic()     #如何修改代码 使得输出的条形图 按照classial 所占比例从低到高进行排列
+
+cellratio1 <- prop.table(table(EPi$Label, EPi$sample_id),margin = 2)
+cellratio1 <- as.data.frame(cellratio1)
+colnames(cellratio1) <- c("Label", "Paitient", "Ratio")
+
+cellratio1$Sample<-ifelse(cellratio1$Paitient%in%c("18P","20P","23P","25P")
+                          ,"Adjacent","Tumor")
+cellratio1$Sex<-ifelse(cellratio1$Paitient%in%c("18P","18T","20T")
+                       ,"Female","Male")
+
+cellratio1$Grade<-ifelse(cellratio1$Paitient%in%c("18P","23P","18T","23T",'25P')
+                         ,"Poorly differentiated","Moderately differentiated")
+
+cellratio1$Grade2<-ifelse(cellratio1$Grade%in%c("Poorly differentiated")
+                          ,"Grade III","Grage II")
+cellratio1$TNM<-ifelse(cellratio1$Paitient%in%c("18P","18T")
+                       ,"T3N1MX",
+                       ifelse(cellratio1$Paitient%in%c("20T")
+                              ,"T2NXMX",
+                              ifelse(cellratio1$Paitient%in%c("23P","23T")
+                                     ,"T2NXMX",
+                                     ifelse(cellratio1$Paitient%in%c("25P")
+                                            ,"T4N1M0",'T2N0M0'
+                                     )
+                              )
+                       ))
+
+my_palette <-c("#843C39", "#8C6D31", "#FF69B4", "#3182BD", "#CDB5CD",
+               "#BD9E39", "#E7BA52", "#31A354", "#E41A1C", "#8B8B00",
+               "#9ECAE1", "#AD494A", "#A1D99B", "#C7E9C0", "#99600F",
+               "#C3BC3F", "#D6616B", "#3A5FCD", "#1B9E77", "#FDAE6B", 
+               "#66A61E", "#F1788D", "#B9D3EE", "#E7969C",'#CDAD00',
+               '#CD2626','#CD6090','#CD2990','#B452CD','#FFDEAD','#FF7F00')
+
+Normal_ratio <- subset(cellratio1, Label == "Normal")
+ordered_orig.ident1 <- Normal_ratio$Paitient[order(Normal_ratio$Ratio)]
+cellratio1$Paitient <- factor(cellratio1$Paitient, levels = ordered_orig.ident1)
+cellratio1$Label <- factor(cellratio1$Label, unique(cellratio1$Label))
+# 基础堆叠条形图
+p1 <- ggplot(cellratio1, aes(x = Paitient, y = Ratio, fill = Label)) +
+  geom_bar(position = "fill", stat = "identity", color = 'white', alpha = 0.8, width = 0.95) +
+  scale_fill_manual(values = my_palette) +
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), axis.title.x = element_blank())
+# 添加注释数据（Treatment, Treatment_type, Stage）
+# 提取每个样本的唯一注释值
+p2 <- ggplot(cellratio1, aes(x = Paitient)) +
+  geom_tile(aes(y = 0.28, fill = Sample), height = 0.02) +  # 第一层注释
+  geom_tile(aes(y = 0.26, fill = Sex), height = 0.02) +  # 第二层注释
+  geom_tile(aes(y = 0.24, fill = Grade), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.22, fill = Grade2), height = 0.02) +  # 第三层注释
+  geom_tile(aes(y = 0.20, fill = TNM), height = 0.02) +  # 第三层注释
+  scale_fill_manual(values = c(
+    "Adjacent" = "orange", "Tumor" = "#B9D3EE",
+    "Female" = "#66C2A5", "Male" = "#FC8D62", "Poorly differentiated" = "#8DA0CB",
+    "Moderately differentiated" = "#A6D854", "Grade III" = "#FFD92F", "Grage II" = "#E78AC3", "T3N1MX" = "#843C39","T2NXMX" = "#FDAE6B","T4N1M0" = "#D6616B","T2N0M0" ='#CD6090'
+  )) +
+  theme_void() +
+  theme(legend.position = "right")
+# 组合主图和注释图
+library(patchwork)
+combined_plot <- p1 / p2 + plot_layout(heights = c(2, 1))  # 主图和注释图按比例叠加
+combined_plot
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/t-n-Ratio01.pdf',height = 18,width = 15)
+
+
+#绘制t-n umap图
+umap = EPi@reductions$umap@cell.embeddings %>%  #坐标信息#提取umap数据的方式
+  as.data.frame() %>% 
+  cbind(cell_type = EPi@meta.data[["Label"]]) 
+#umap$cell_type=paste0("C",umap$cell_type)
+colnames(umap)[1:2]=c("UMAP_1","UMAP_2")
+umap_data=umap
+metadata_column=EPi$Label
+#my_palette <- brewer.pal(12, "Set3")  # "Set3" 是一个可以生成多种颜色的调色板
+p <- ggplot(umap_data,aes(x= UMAP_1 , y = UMAP_2 ,color = cell_type)) +  geom_point(size = 0.9 , alpha =1 )  +  scale_fill_manual(values = my_palette) 
+
+p21= p  + theme(panel.grid.major = element_blank(), #主网格线
+                panel.grid.minor = element_blank(), #次网格线
+                panel.border = element_blank(), #边框
+                axis.title = element_blank(),  #轴标题
+                axis.text = element_blank(), # 文本
+                axis.ticks = element_blank(),
+                panel.background = element_rect(fill = 'white'), #背景色
+                plot.background=element_rect(fill="white"))
+p21
+p31 <- p21 +         
+  theme(
+    legend.title = element_blank(), #修改legend.title， element_blank（）为空
+    #legend.position = "none",#删去所有图例
+    #legend.justification = "top",#右上角对齐
+    #legend.position = "bottom",
+    legend.position = c(0.9,0.5),#相对于左边下边的位置，0-1
+    legend.justification = c( "top"),#legend.direction = "horizontal",
+    legend.box.just = "right",#边框右边对齐
+    legend.margin = margin(0, 1, 1, 1),#图例和图例边框之间的空白大小
+    legend.key=element_rect(fill='white'), #
+    legend.text = element_text(size=5), #设置legend标签的大小
+    legend.key.size=unit(0.08,'cm') )   # 设置legend标签之间的大小
+
+p31+guides(color = guide_legend(
+  ncol = 4, override.aes = list(size=2.5),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))# 设置图例摆放方式
+p41 <- p31 + 
+  geom_segment(aes(x = min(umap$UMAP_1) , y = min(umap$UMAP_2) ,
+                   xend = min(umap$UMAP_1) +3, yend = min(umap$UMAP_2) ),
+               colour = "black", size=1,arrow = arrow(length = unit(0.3,"cm")))+ 
+  geom_segment(aes(x = min(umap$UMAP_1)  , y = min(umap$UMAP_2)  ,
+                   xend = min(umap$UMAP_1) , yend = min(umap$UMAP_2) + 3),
+               colour = "black", size=1,arrow = arrow(length = unit(0.3,"cm"))) +
+  annotate("text", x = min(umap$UMAP_1) +1.5, y = min(umap$UMAP_2) -1, label = "UMAP_1",
+           color="black",size = 3, fontface="bold" ) + 
+  annotate("text", x = min(umap$UMAP_1) -1, y = min(umap$UMAP_2) + 1.5, label = "UMAP_2",
+           color="black",size = 3, fontface="bold" ,angle=90) 
+
+
+p51<-p41+guides(color = guide_legend(
+  ncol = 3, override.aes = list(size=5),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))+# 设置图例摆放方式+         
+  theme(
+    legend.title = element_blank(), #修改legend.title， element_blank（）为空
+    #legend.position = "none",#删去所有图例
+    #legend.justification = "top",#右上角对齐
+    #legend.position = "bottom",
+    legend.position = c(0.9,0.18),#相对于左边下边的位置，0-1
+    legend.justification = c( "top"),#legend.direction = "horizontal",
+    legend.box.just = "right",#边框右边对齐
+    legend.margin = margin(0, 1, 1, 1),#图例和图例边框之间的空白大小
+    legend.key=element_rect(fill='white'), #
+    legend.text = element_text(size=18), #设置legend标签的大小
+    legend.key.size=unit(0.09,'cm') )   # 设置legend标签之间的大小
+p61<-p51+guides(color = guide_legend(
+  ncol = 1, override.aes = list(size=8),#设置legend中 点的大小
+  byrow = TRUE,
+  reverse = FALSE))# 设置图例摆放方式
+p61
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/T-N-UMAP01.pdf',height = 15,width = 16)
+
+Idents(EPi)<-'Label'
+#功能注释加以验证
+EPi.markers.all  <-  Seurat::FindAllMarkers(EPi,
+                                              only.pos  =  TRUE,
+                                              min.pct  =  0.2,
+                                              logfc.threshold  =  0.5)
+#跟据这14个群   分别进行go kegg  功能富集分析   鉴定细胞功能  辅助注释
+EPi.markers1 <- EPi.markers.all %>%
+  dplyr::group_by(cluster) %>%
+  dplyr::top_n(n = 50, wt = avg_log2FC)
+#  prepare  data  from  seurat  object
+st.data  <-  prepareDataFromscRNA(object  =  EPi,
+                                  diffData  =  EPi.markers1,
+                                  showAverage  =  TRUE)
+enrich  <-  enrichCluster(object  =  st.data,
+                          OrgDb  =  org.Hs.eg.db,
+                          type  =  "MF",
+                          organism  =  "hsa",
+                          pvalueCutoff  =  0.5,
+                          topn  =  15,
+                          seed  =  5201314)
+#  check
+head(enrich)
+
+
+#add gene  name
+markGenes  =  unique(EPi.markers1$gene)[sample(1:length(unique(EPi.markers1$gene)),10,
+                                                 replace  =  F)]#随机抽样筛选50个基因
+#  line  plot
+visCluster(object  =  st.data,
+           plot.type  =  "line")
+
+
+#  heatmap  plot
+#pdf('sc1.pdf',height  =  10,width  =  6,onefile  =  F)
+visCluster(object  =  st.data,
+           plot.type  =  "heatmap",
+           column_names_rot  =  45,
+           markGenes  =  markGenes,
+           cluster.order  =  c(1:2))
+#dev.off()
+
+colors <- jjAnno::useMyCol("stallion", n = length(table(enrich$group)))
+# 根据 table(enrich$group) 的分布，重复每种颜色
+go.col <- rep(colors, times = table(enrich$group))
+
+#  add  bar  plot
+pdf('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/EPI注释/T-N-MF.pdf',height  =  20,width  =  16,onefile  =  F)
+# Use visCluster with correct arguments
+visCluster(
+  object = st.data,                # 输入数据（矩阵或数据框）
+  plot.type = "both",            # 仅绘制热图
+  column_names_rot = 45,            # 列标签旋转45度
+  show_row_dend = FALSE,            # 不显示行聚类树状图
+  show_column_dend = FALSE,         # 不显示列聚类树状图
+  markGenes = markGenes,            # 需要标注的基因列表（如差异基因）
+  markGenes.side = "left",          # 基因标注在左侧
+  annoTerm.data = enrich,           # 功能注释数据（如GO/KEGG富集结果）
+  go.col = go.col,                  # 功能注释颜色映射
+  add.line = FALSE,                 # 不添加辅助线条
+  add.bar = TRUE,                  # 不添加条形图
+  cluster.order = c(1:2)           # 指定聚类顺序（按编号1~11排列）
+)
+dev.off()
+
+###构建t/nk细胞与上皮细胞 细胞交互的cellphoneDB和pyscenic 矩阵
+#提取Epi数据
+Epi
+Epi$cell_type<-Epi$infercnv_type
+#提取T/nk矩阵
+#T_NK<-readRDS('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/T-NK注释/T_NK.RDS')
+
+#iCAF@meta.data
+T_NK$cell_type<-T_NK$cell_type2
+####
+colnames(T_NK@meta.data)
+colnames(Epi@meta.data)
+liuzhe<-c("orig.ident" ,"nFeature_RNA","nCount_RNA","seurat_clusters","cell_type","Sample","sample_id","Sex","Grade","Grade2","TNM")
+
+
+T_NK_meta <- T_NK@meta.data[, liuzhe, drop = FALSE]
+T_NK@meta.data<-T_NK_meta
+
+Epi_meta<-Epi@meta.data[, liuzhe, drop = FALSE]
+Epi@meta.data<-Epi_meta
+
+class(Epi)
+class(T_NK)
+
+#加载大分群信息
+merge.all<-seu.obj
+merge.all
+merge.meta<-merge.all@meta.data
+
+
+Epi_T_NK.meta<-rbind(T_NK_meta,Epi_meta)
+merge.all1<-subset(merge.all,cells=rownames(Epi_T_NK.meta))
+merge.meta1<-merge.all1@meta.data
+
+setdiff(rownames(merge.meta1),rownames(Epi_T_NK.meta))
+merge.all1@meta.data<-Epi_T_NK.meta
+#saveRDS(merge.all1,file = '/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/Epi_T_NKmerge.RDS')
+
+
+#PYSCENIC输入文件准备
+exprMat  <-  as.matrix(GetAssayData(merge.all1, assay = "RNA", slot = "data"))
+#原始计数数据
+count<-as.matrix(GetAssayData(merge.all1, assay = "RNA", slot = "counts"))
+write.csv(t(count), file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/Epi_T_NK_count.csv")
+
+dim(exprMat)
+exprMat[1:4,1:4] 
+colnames(merge.all1@meta.data)
+
+# 获取 RNA 表达矩阵
+#expr_mat <- GetAssayData(fibroblast, assay = "RNA", slot = "counts")
+#expr_mat<-count
+# 计算每个细胞的 nFeature 和 nCount
+#nFeature_RNA <- colSums(expr_mat > 0)  # 每列（每个细胞）非零值的基因数量
+#nCount_RNA <- colSums(expr_mat)       # 每列（每个细胞）表达值总和
+# 将结果添加到 meta.data
+#merge.all1@meta.data$nFeature_RNA <- nFeature_RNA
+#merge.all1@meta.data$nCount_RNA <- nCount_RNA
+
+
+cellInfo <-  merge.all1@meta.data[,c(5,2,3)]
+colnames(cellInfo)=c('CellType', 'nGene' ,'nUMI')
+head(cellInfo)
+table(cellInfo$CellType)
+write.csv(cellInfo, file = "/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/Epi_T_NK_cellInfo.csv")
+#运行pyscenic
+
+
+#CELLPHONEDB输入文件--分组
+library(tidyverse)
+library(tinyarray)
+library(data.table) 
+library(Seurat)
+library(ggplot2)
+library(clustree)
+library(cowplot)
+library(dplyr)
+library(remotes)
+library(SCENIC)
+sce<-readRDS('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/Epi_T_NKmerge.RDS')
+#准备好注释过的Seurat对象（sce），提取需要的信息
+meta_data <- cbind(rownames(sce@meta.data), sce@meta.data[,'cell_type', drop=F]) 
+meta_data <- as.matrix(meta_data) 
+meta_data[is.na(meta_data)] = "Unkown" #去除NA值
+colnames(meta_data)<-c('Cell','annotation')
+meta_data<-as.data.frame(meta_data)
+
+rna_data <- as.matrix(GetAssayData(sce, assay = "RNA", slot = "data"))
+rna_data<-rna_data[,(colnames(rna_data) %in% meta_data$Cell)]
+rna_data<-as.data.frame(rna_data)
+library(AnnoProbe)
+
+
+
+
+#Primary
+sce.meta<-sce@meta.data
+treat_Tumor<-sce.meta[sce.meta$Sample%in%c('Tumor'),]
+treat_Tumor_meta<-meta_data[rownames(meta_data)%in%rownames(treat_Tumor),]
+rownames(treat_Tumor_meta)<-NULL
+treat_Tumor_meta<-as.data.frame(treat_Tumor_meta)
+
+rna_data_Tumor<-rna_data[,colnames(rna_data)%in%treat_Tumor_meta$Cell]
+# 将基因表达值转换为数值
+rna_data_Tumor[, -1] <- lapply(rna_data_Tumor[, -1], as.numeric)
+write.table(treat_Tumor_meta, '/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/Tumor-cellphonedb_meta.txt', sep='\t', quote=F, row.names=F) 
+write.table(rna_data_Tumor, '/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/Tumor-cellphonedb_count.txt', sep='\t', quote=F) 
+
+
+#Adjacent
+sce.meta<-sce@meta.data
+treat_Adjacent<-sce.meta[sce.meta$Sample%in%c('Adjacent'),]
+treat_Adjacent_meta<-meta_data[rownames(meta_data)%in%rownames(treat_Adjacent),]
+rownames(treat_Adjacent_meta)<-NULL
+treat_Adjacent_meta<-as.data.frame(treat_Adjacent_meta)
+
+rna_data_Adjacent<-rna_data[,colnames(rna_data)%in%treat_Adjacent_meta$Cell]
+# 将基因表达值转换为数值
+rna_data_Adjacent[, -1] <- lapply(rna_data_Adjacent[, -1], as.numeric)
+write.table(treat_Adjacent_meta, '/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/Adjacent-cellphonedb_meta.txt', sep='\t', quote=F, row.names=F) 
+write.table(rna_data_Adjacent, '/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/Adjacent-cellphonedb_count.txt', sep='\t', quote=F) 
+
+
+
+#####单细胞高级分析
+#linux进行pyscenic 和cellphonedb
+
+#cellphoneDB可视化
+
+cell_color <- c(
+  'CD3+ Central Memory CD8+ T Cell' = "#1B9E77", 
+  'CD4- CD8- NKT' = "#D95F02", 
+  'CD4+ CD8+ Naive T' = "#7570B3",
+  'CD4+ CD8+ NKT' = "#E7298A",
+  'CD4+ Naive T' = "#66A61E",
+  'CD4+ TM' = "#E6AB02",
+  'CD8+ Effector memory T' = "#A6761D",
+  'CD8+ NK' = "#666666",
+  'CD8+ NKT' ="#F3BDA5",
+  'CD8+ Resident Memory T'="#D8B4E2",
+  'CD8+ TM'="#1f77b4",
+  'High-grade malignancy'="#5FC8D1",
+  'Intermediate-grade malignancy'="#F89CAE",
+  'Low-grade malignancy'="#d62728"
+)
+#adjacent
+library(ktplots)
+pvalsT <- read.delim("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/statistical_analysis_pvalues_03_19_2025_143246.txt", check.names = FALSE)
+meansT <- read.delim("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/statistical_analysis_means_03_19_2025_143246.txt", check.names = FALSE)
+
+plot_cpdb_heatmap(pvals = pvalsT, cellheight = 30, cellwidth = 30)
+
+plot_cpdb_heatmap(pvals = pvalsT, cellheight = 30, cellwidth = 30, symmetrical = FALSE)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/可视化/heatmap_t.pdf',height = 12,width = 12)
+
+
+#构建cellphonedb scexpriment对象
+library(SingleCellExperiment)
+# 构建 SingleCellExperiment 对象
+sce.dat <- SingleCellExperiment(
+  assays = list(counts = rna_data_Adjacent), # 输入表达矩阵
+  colData = treat_Adjacent_meta                         # 输入元数据
+)
+save(sce.dat,file='/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/SingleCellExperiment-adjacent.rda')
+
+tumor.dat <- SingleCellExperiment(
+  assays = list(counts = rna_data_Tumor), # 输入表达矩阵
+  colData = treat_Tumor_meta                         # 输入元数据
+)
+save(tumor.dat,file='/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/SingleCellExperiment-adjacent.rda')
+table(tumor.dat$cell_type)
+
+
+plot_cpdb(scdata=tumor.dat,cell_type1=".",cell_type2='High-grade malignancy',
+          celltype_key="annotation",
+          means=meansT,pvals=pvalsT,
+)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/可视化/dotplot02_all_t.pdf',height = 18,width = 20)
+plot_cpdb(scdata=tumor.dat,cell_type1="CD4- CD8- NKT",cell_type2='High-grade malignancy|Intermediate-grade malignancy|Low-grade malignancy',
+          celltype_key='annotation',default_style=T,
+          means=meansT,pvals=pvalsT)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/primary/可视化/dotplot01_t.pdf',height = 12,width = 12)
+
+#和弦图
+deconT<-read.delim("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/statistical_analysis_deconvoluted_03_19_2025_142553.txt", check.names = FALSE)
+library(ktplots)
+plot_cpdb3(cell_type1 = "CD4- CD8- NKT", cell_type2 = 'High-grade malignancy|Intermediate-grade malignancy|Low-grade malignancy',
+                scdata = tumor.dat,
+                means = meansT,
+                pvals = pvalsT,celltype_key = 'annotation',
+                deconvoluted = deconT,
+                keep_significant_only = TRUE,
+                standard_scale = TRUE,
+                remove_self = TRUE
+)
+plot_cpdb4(
+  interaction = 'HBEGF-ERBB2', # 新的参数
+  cell_type1 = "CD4- CD8- NKT", cell_type2 = '.',
+  scdata = tumor.dat,
+  celltype_key = 'annotation',
+  means = meansT,
+  pvals = pvalsT,
+  deconvoluted = deconT,
+  keep_significant_only = TRUE,
+  standard_scale = TRUE,
+)
+
+
+#adjacent
+library(ktplots)
+pvals <- read.delim("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/statistical_analysis_pvalues_03_19_2025_142553.txt", check.names = FALSE)
+means <- read.delim("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/statistical_analysis_means_03_19_2025_142553.txt", check.names = FALSE)
+#decon = pd.read_csv("deconvoluted.txt", sep="\t")#deconvoluted is only used for plot_cpdb2/3/4
+# I've provided an example datasets
+#data(cpdb_output_stat) # ran with CellPhoneDB statistical analysis mode
+#data(cpdb_output_degs) # ran with CellPhoneDB degs analysis mode
+plot_cpdb_heatmap(pvals = pvals, cellheight = 30, cellwidth = 30)
+
+plot_cpdb_heatmap(pvals = pvals, cellheight = 30, cellwidth = 30, symmetrical = FALSE)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/可视化/heatmap_ad.pdf',height = 12,width = 12)
+
+plot_cpdb(scdata=sce.dat,cell_type1=".",cell_type2='High-grade malignancy',
+          celltype_key="annotation",
+          means=means,pvals=pvals,
+)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/可视化/dotplot02_all_AD.pdf',height = 18,width = 20)
+plot_cpdb(scdata=sce.dat,cell_type1="CD4- CD8- NKT",cell_type2='High-grade malignancy|Intermediate-grade malignancy|Low-grade malignancy',
+          celltype_key='annotation',default_style=T,
+          means=means,pvals=pvals)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/可视化/dotplot01_AD.pdf',height = 12,width = 12)
+
+decon<-read.delim('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/cellphonedb/adjacent/statistical_analysis_deconvoluted_03_19_2025_142553.txt', check.names = FALSE)
+plot_cpdb3(cell_type1 = "CD4- CD8- NKT", cell_type2 = 'High-grade malignancy|Intermediate-grade malignancy|Low-grade malignancy',
+           scdata = sce.dat,
+           means = means,
+           pvals = pvals,celltype_key = 'annotation',
+           deconvoluted = decon,
+           keep_significant_only = TRUE,
+           standard_scale = TRUE,
+           remove_self = TRUE
+)
+
+
+plot_cpdb4(
+  interaction = 'HBEGF-ERBB2', # 新的参数
+  cell_type1 = "CD4- CD8- NKT", cell_type2 = '.',
+  scdata = sce.dat,
+  celltype_key = 'annotation',
+  means = means,
+  pvals = pvals,
+  deconvoluted = decon,
+  keep_significant_only = TRUE,
+  standard_scale = TRUE,
+)
+
+#pyscenic可视化
+library(tidyverse)
+library(tinyarray)
+library(data.table) 
+library(Seurat)
+library(ggplot2)
+library(clustree)
+library(cowplot)
+library(dplyr)
+library(remotes)
+#构建矩阵
+library(SCENIC)
+library(SeuratExtend)
+#加载seurat注释信息
+sce<-sce
+
+
+
+scenic_loom_path <- file.path("/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/sce_SCENIC.loom")
+#检查列名是否一致，并纠正
+seu_cells <- colnames(sce)
+library(SCopeLoomR)
+loom <- open_loom(scenic_loom_path)
+loom_cells <- get_cell_ids(loom)  # 或使用 colnames(loom$matrix)
+# 检查名称是否一致
+identical(seu_cells, loom_cells)  # 应返回 TRUE
+colnames(sce) <- loom_cells
+sce <- ImportPyscenicLoom(scenic_loom_path, seu = sce)
+# Viewing the outputs
+tf_auc <- sce@misc$SCENIC$RegulonsAUC
+head(tf_auc, 4:5)
+
+tf_gene_list <- sce@misc$SCENIC$Regulons
+head(tf_gene_list, 5)
+
+#查看CEBPB(+)
+tf_gene_list$`CEBPB(+)`
+#Identifying Top Activated TFs in Each Cluster
+tf_zscore <- CalcStats(tf_auc, f = sce$cell_type, order = "p", n = 10, t = TRUE)
+Heatmap(tf_zscore, lab_fill = "zscore") #FOXM1 MYBL2
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/可视化/TF-heatmap_aLL.pdf',height = 15,width = 18)
+#Since we have imported SCENIC results into the “TF” assay, we can easily access the corresponding AUCell values by prefixing “tf_” to the TF name:
+DimPlot2(
+  sce,
+  features = c("FOXM1(+)", "tf_FOXM1(+)"),  # Gene expression and AUCell values for CEBPB
+  cols = list("FOXM1(+)" = "D", "tf_FOXM1" = "D"),  # Ensure the color scale is applied correctly
+  theme = NoAxes(),
+  assay = "TF"  # Explicitly use the 'TF' assay for SCENIC data
+)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/可视化/TF-Dimplot-FOXM1.pdf',height = 15,width = 15)
+
+DimPlot2(
+  sce,
+  features = c("MYBL2(+)", "tf_MYBL2(+)"),  # Gene expression and AUCell values for CEBPB
+  cols = list("MYBL2(+)" = "D", "tf_MYBL2" = "D"),  # Ensure the color scale is applied correctly
+  theme = NoAxes(),
+  assay = "TF"  # Explicitly use the 'TF' assay for SCENIC data
+)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/可视化/TF-Dimplot-MYBL2.pdf',height = 15,width = 15)
+
+DimPlot(sce,reduction = NULL,group.by = 'cell_type',split.by = 'Sample',label = TRUE)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/可视化/TF-Dimplot-对照.pdf',height = 18,width = 18)
+# 提取 "MYC" 转录因子的 AUCell 活性分数
+sce[["TF"]]@data["FOXM1(+)",]
+
+# Setting the default assay to "TF" for easier access to regulon activity
+DefaultAssay(sce) <- "TF"
+
+Idents(sce)<-'Sample'
+# Creating a waterfall plot to compare regulon activity between monocytes and CD8 T cells
+WaterfallPlot(
+  sce,
+  features = rownames(sce),  # Using all available TFs in the "TF" assay
+  ident.1 = "Adjacent",      # First group of cells
+  ident.2 = "Tumor",     # Second group of cells
+  exp.transform = FALSE,      # Disable transformation of expression data
+  top.n = 20                  # Display the top 20 most differentially active TFs
+)
+ggsave('/home/data/t150557/单细胞测序/胆管癌/GSE138709复现/GSE138709复现/figure/pyscenic/可视化/Waterplot.pdf',height = 15,width = 15)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
